@@ -4,7 +4,7 @@
 <dict>
     <key>CFBundleName</key><string>Inquadra</string>
     <key>CFBundleDisplayName</key><string>Inquadra</string>
-    <key>CFBundleIdentifier</key><string>com.marco.inquadra</string>
+    <key>CFBundleIdentifier</key><string>io.github.marcoach.inquadra</string>
     <key>CFBundleExecutable</key><string>Inquadra</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
