@@ -159,6 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer { isCapturing = false }
             do {
                 guard let image = try await capturer.capture(mode: mode) else { return }
+                // Area/scrolling end with STOP: the result goes straight to the clipboard.
+                if mode == .area || mode == .scrolling { exporter.copyToPasteboard(image) }
                 handleCaptured(image, mode: mode)
             } catch {
                 showError(error)

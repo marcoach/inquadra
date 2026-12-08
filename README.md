@@ -12,7 +12,8 @@ Nessun account, nessun abbonamento, nessuna connessione di rete: tutto resta sul
   (pannello interno, finestra, schermo intero). Rotella o ↑/↓ per cambiare livello, clic per confermare,
   clic e trascina per disegnare un'area libera, Esc per annullare.
 - **Scorrimento con STOP**: dopo aver scelto la regione puoi scorrere il contenuto; Inquadra raccoglie i fotogrammi,
-  mostra un'anteprima live e li unisce in un'unica immagine quando premi **STOP** (o Invio).
+  mostra un'anteprima live e li unisce in un'unica immagine quando premi **STOP** (o Invio);
+  l'immagine viene copiata subito negli appunti.
   Lo stitcher gestisce intestazioni fisse o traslucide e le barre di scorrimento in sovrimpressione.
 - **Cattura finestra** e **schermo intero**.
 - **Editor di annotazioni**: frecce, rettangoli, ellissi, linee, testo, evidenziatore, sfocatura/pixelatura,
