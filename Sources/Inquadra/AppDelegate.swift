@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var capturer = ScreenCaptureService(stitcher: OverlapStitcher())
     private let editor = EditorPresenter()
     private var libraryWindow: LibraryWindowController?
+    private let ocrWindow = OCRResultWindow()
     private var isCapturing = false
 
     /// Hotkeys: ⇧⌘S area, ⌃⇧2 window, ⌃⇧3 full screen, ⌃⇧4 scrolling, ⌃⇧L library.
@@ -38,6 +39,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         HotKeyCenter.shared.register(keyCode: UInt32(kVK_ANSI_L), modifiers: hotkeyModifiers) { [weak self] in
             self?.showLibrary()
+        }
+        HotKeyCenter.shared.register(keyCode: UInt32(kVK_ANSI_5), modifiers: hotkeyModifiers) { [weak self] in
+            self?.startOCR()
         }
         enableLaunchAtLoginOnFirstRun()
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
@@ -115,6 +119,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.target = self
             menu.addItem(item)
         }
+        let ocr = NSMenuItem(title: "Estrai testo (OCR)", action: #selector(menuOCR), keyEquivalent: "5")
+        ocr.keyEquivalentModifierMask = [.control, .shift]
+        ocr.target = self
+        menu.addItem(ocr)
         menu.addItem(.separator())
         let lib = NSMenuItem(title: "Apri libreria", action: #selector(menuLibrary), keyEquivalent: "l")
         lib.keyEquivalentModifierMask = [.control, .shift]
@@ -140,6 +148,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuLibrary() { showLibrary() }
 
+    @objc private func menuOCR() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.startOCR() }
+    }
+
     @objc private func menuOpenFile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
@@ -162,6 +174,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Area/scrolling end with STOP: the result goes straight to the clipboard.
                 if mode == .area || mode == .scrolling { exporter.copyToPasteboard(image) }
                 handleCaptured(image, mode: mode)
+            } catch {
+                showError(error)
+            }
+        }
+    }
+
+    /// Selects a region, runs on-device OCR, copies the text to the clipboard, and shows it.
+    private func startOCR() {
+        guard !isCapturing else { return }
+        isCapturing = true
+        Task { @MainActor in
+            defer { isCapturing = false }
+            do {
+                guard let image = try await capturer.captureStillRegion() else { return }
+                let text = await TextRecognizer.recognize(image)
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+                ocrWindow.show(text: text)
             } catch {
                 showError(error)
             }

@@ -86,8 +86,28 @@ public final class ScreenCaptureService: CaptureService {
         } ?? []
         let ctx = SmartContext(windows: windows, axTrusted: AccessibilityAccess.checkPromptingOnce(),
                                primaryHeight: primaryHeight())
-        guard let r = await SmartSelectionSession(context: ctx).run() else { return nil }
+        // Freeze each display once so the magnifier can sample pixels smoothly during selection.
+        let backgrounds = content != nil ? await backgroundSnapshots(content: content!) : [:]
+        guard let r = await SmartSelectionSession(context: ctx, backgrounds: backgrounds).run() else { return nil }
         return (r.screen, r.rect)
+    }
+
+    /// Full-screen snapshot per display (own windows excluded), keyed by display ID, for the magnifier loupe.
+    private func backgroundSnapshots(content: SCShareableContent) async -> [CGDirectDisplayID: CGImage] {
+        var result: [CGDirectDisplayID: CGImage] = [:]
+        for screen in NSScreen.screens {
+            guard let id = displayID(of: screen),
+                  let display = content.displays.first(where: { $0.displayID == id }) else { continue }
+            let scale = screen.backingScaleFactor
+            let filter = SCContentFilter(display: display, excludingApplications: ownApps(content), exceptingWindows: [])
+            if let img = try? await grab(filter: filter,
+                                         pixelWidth: Int((screen.frame.width * scale).rounded()),
+                                         pixelHeight: Int((screen.frame.height * scale).rounded()),
+                                         sourceRect: nil) {
+                result[id] = img
+            }
+        }
+        return result
     }
 
     private func primaryHeight() -> CGFloat { AXCoordinates.primaryHeight(screenFrames: NSScreen.screens.map(\.frame)) }
@@ -120,6 +140,19 @@ public final class ScreenCaptureService: CaptureService {
     }
 
     private func captureArea() async throws -> CGImage? { try await regionSession() }
+
+    /// Selects a region (smart overlay) and captures a single still frame — used by the OCR flow.
+    public func captureStillRegion() async throws -> CGImage? {
+        guard CGPreflightScreenCaptureAccess() else {
+            _ = CGRequestScreenCaptureAccess()
+            throw CaptureError.permissionDenied
+        }
+        guard let sel = await selectArea() else { return nil }
+        let a = try await areaFilter(screen: sel.screen, globalRect: sel.globalRect)
+        await settle()
+        return try await grab(filter: a.filter, pixelWidth: Int(a.pixel.width),
+                              pixelHeight: Int(a.pixel.height), sourceRect: a.sourceRect)
+    }
 
     private func captureWindow() async throws -> CGImage? {
         let content = try await shareableContent()

@@ -73,6 +73,8 @@ final class AXProbe {
 final class SmartSelectionView: NSView {
     let screen: NSScreen
     unowned let session: SmartSelectionSession
+    /// Frozen snapshot of this display (own windows excluded) for the magnifier; nil if unavailable.
+    var background: CGImage?
     private var dragStart: CGPoint?
     private var dragging = false
     private var selection: CGRect?
@@ -111,6 +113,7 @@ final class SmartSelectionView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         NSCursor.crosshair.set()
+        needsDisplay = true   // keep the crosshair guides and magnifier tracking the cursor
         session.pointerMoved()
     }
 
@@ -162,7 +165,7 @@ final class SmartSelectionView: NSView {
         path.windingRule = .evenOdd
         NSColor.black.withAlphaComponent(0.35).setFill()
         path.fill()
-        guard let h = hole, !h.isNull else { return }
+        if let h = hole, !h.isNull {
         // Near-invisible fill so the hole is never alpha 0 (keeps mouse events on the overlay).
         NSColor.black.withAlphaComponent(0.004).setFill()
         NSBezierPath(rect: h).fill()
@@ -190,6 +193,101 @@ final class SmartSelectionView: NSView {
         (suggestion != nil ? NSColor.systemOrange.withAlphaComponent(0.9) : NSColor.black.withAlphaComponent(0.75)).setFill()
         NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
         str.draw(at: CGPoint(x: box.minX + 5, y: box.minY + 2))
+        }
+        drawCrosshairAndMagnifier()
+    }
+
+    // MARK: Snagit-style crosshair guides + magnifier loupe
+
+    /// Draws full-screen guide lines through the cursor and a zoomed loupe with coordinates and hex color.
+    /// Only while the cursor is over this screen and the user is not mid-drag.
+    private func drawCrosshairAndMagnifier() {
+        guard !dragging else { return }
+        let gp = NSEvent.mouseLocation
+        guard screen.frame.contains(gp) else { return }
+        let m = CGPoint(x: gp.x - screen.frame.minX, y: gp.y - screen.frame.minY)   // view coords
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+        // Full-screen crosshair: a dark hairline for contrast on bright areas, a bright one on top.
+        NSColor.black.withAlphaComponent(0.25).setStroke()
+        strokeCross(at: CGPoint(x: m.x + 0.5, y: m.y + 0.5), width: 1)
+        NSColor.white.withAlphaComponent(0.7).setStroke()
+        strokeCross(at: m, width: 1)
+
+        drawMagnifier(at: m, ctx: ctx)
+    }
+
+    private func strokeCross(at m: CGPoint, width: CGFloat) {
+        let v = NSBezierPath(); v.lineWidth = width
+        v.move(to: CGPoint(x: m.x, y: bounds.minY)); v.line(to: CGPoint(x: m.x, y: bounds.maxY))
+        let h = NSBezierPath(); h.lineWidth = width
+        h.move(to: CGPoint(x: bounds.minX, y: m.y)); h.line(to: CGPoint(x: bounds.maxX, y: m.y))
+        v.stroke(); h.stroke()
+    }
+
+    private func drawMagnifier(at m: CGPoint, ctx: CGContext) {
+        guard let bg = background else { return }
+        let scale = screen.backingScaleFactor
+        let full = CGRect(x: 0, y: 0, width: bg.width, height: bg.height)
+
+        let ptsAcross: CGFloat = 15           // source size shown, in points (odd keeps a center cell)
+        let cropPx = (ptsAcross * scale).rounded()
+        let cx = (m.x * scale).rounded()
+        let cy = ((screen.frame.height - m.y) * scale).rounded()   // CGImage is top-left origin
+        let crop = CGRect(x: cx - cropPx / 2, y: cy - cropPx / 2, width: cropPx, height: cropPx).intersection(full)
+        guard crop.width > 0, crop.height > 0, let sub = bg.cropping(to: crop) else { return }
+
+        let L: CGFloat = 132
+        let labelH: CGFloat = 20
+        // Offset from the cursor; flip toward the screen when near an edge.
+        var o = CGPoint(x: m.x + 20, y: m.y + 20)
+        if o.x + L > bounds.maxX - 8 { o.x = m.x - 20 - L }
+        if o.y + L + labelH > bounds.maxY - 8 { o.y = m.y - 20 - L - labelH }
+        o.x = min(max(8, o.x), bounds.maxX - L - 8)
+        o.y = min(max(8 + labelH, o.y), bounds.maxY - L - 8)
+        let loupe = CGRect(x: o.x, y: o.y, width: L, height: L)
+
+        // Zoomed pixels (nearest-neighbor for the blocky look), clipped to a rounded square.
+        ctx.saveGState()
+        let clip = CGPath(roundedRect: loupe, cornerWidth: 10, cornerHeight: 10, transform: nil)
+        ctx.addPath(clip); ctx.clip()
+        ctx.interpolationQuality = .none
+        ctx.draw(sub, in: loupe)
+        ctx.restoreGState()
+
+        // Center cell highlight (the pixel under the cursor) + loupe border.
+        let cell = L / ptsAcross
+        let center = CGRect(x: loupe.midX - cell / 2, y: loupe.midY - cell / 2, width: cell, height: cell)
+        NSColor.white.withAlphaComponent(0.9).setStroke()
+        let ch = NSBezierPath(rect: center); ch.lineWidth = 1; ch.stroke()
+        NSColor.controlAccentColor.setStroke()
+        let ring = NSBezierPath(roundedRect: loupe.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        ring.lineWidth = 2; ring.stroke()
+
+        // Coordinates + hex color readout beneath the loupe.
+        let hex = Self.hexColor(of: bg, atPixel: CGPoint(x: cx, y: cy), bounds: full)
+        let label = "\(Int(cx))·\(Int(cy)) px   \(hex)"
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                                                    .foregroundColor: NSColor.white]
+        let str = NSAttributedString(string: label, attributes: attrs)
+        let sz = str.size()
+        let pill = CGRect(x: loupe.midX - (sz.width + 12) / 2, y: loupe.minY - labelH,
+                          width: sz.width + 12, height: labelH - 3)
+        NSColor.black.withAlphaComponent(0.8).setFill()
+        NSBezierPath(roundedRect: pill, xRadius: 4, yRadius: 4).fill()
+        str.draw(at: CGPoint(x: pill.minX + 6, y: pill.minY + 2))
+    }
+
+    /// Reads the color of a single pixel (top-left origin) and formats it as #RRGGBB.
+    private static func hexColor(of image: CGImage, atPixel p: CGPoint, bounds: CGRect) -> String {
+        let px = CGRect(x: p.x, y: p.y, width: 1, height: 1).intersection(bounds)
+        guard px.width >= 1, px.height >= 1, let one = image.cropping(to: px) else { return "#------" }
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        guard let ctx = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return "#------" }
+        ctx.draw(one, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return String(format: "#%02X%02X%02X", pixel[0], pixel[1], pixel[2])
     }
 }
 
@@ -199,6 +297,7 @@ final class SmartSelectionSession {
     typealias Result = (rect: CGRect, screen: NSScreen)
 
     private let context: SmartContext
+    private let backgrounds: [CGDirectDisplayID: CGImage]
     private let probe = AXProbe()
     private var windows: [OverlayWindow] = []
     private var views: [SmartSelectionView] = []
@@ -217,7 +316,14 @@ final class SmartSelectionSession {
     private static let minInterval: CFTimeInterval = 1.0 / 30.0
     private static let movedThreshold: CGFloat = 3
 
-    init(context: SmartContext) { self.context = context }
+    init(context: SmartContext, backgrounds: [CGDirectDisplayID: CGImage] = [:]) {
+        self.context = context
+        self.backgrounds = backgrounds
+    }
+
+    private func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
 
     func run() async -> Result? {
         await withCheckedContinuation { (c: CheckedContinuation<Result?, Never>) in
@@ -235,6 +341,7 @@ final class SmartSelectionSession {
                 w.ignoresMouseEvents = false
                 w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
                 let v = SmartSelectionView(screen: screen, session: self)
+                if let id = displayID(of: screen) { v.background = backgrounds[id] }
                 w.contentView = v
                 w.setFrame(screen.frame, display: true)
                 windows.append(w); views.append(v)
