@@ -1,24 +1,31 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 import InquadraCore
 
 /// Stitches consecutive vertical-scroll snapshots by matching row signatures of the overlapping area.
 ///
-/// Per frame: a downsampled grayscale row-signature table (`bins` column samples per row). For each (reference, next) pair:
-/// sticky header/footer rows (identical at the same position) are excluded, a coarse scan over all
-/// candidate scroll offsets uses a few informative sample rows, the best candidates are verified over the
-/// whole overlap, and only the newly revealed rows are appended. Composition is done at full resolution.
+/// Per frame: a downsampled grayscale row-signature table (`bins` column samples per row). For each
+/// (reference, next) pair: the scrolling columns and rows (the moving "content box") are found, static
+/// views and localized changes (hover highlights) are dropped, the scroll is estimated by phase
+/// correlation and by a coarse scan over every offset, candidates are verified over the whole overlap
+/// (tolerating translucent headers and overlay footers), and only the newly revealed rows are appended.
+/// Composition is done at full resolution. Logic kept in step with the Windows `OverlapStitcher.cs`.
 public struct OverlapStitcher: ImageStitching {
     /// Maximum height of the output image; further content is dropped.
     public var maxOutputHeight: Int = 30_000
-    /// Minimum overlap, as a fraction of the scrolling (non-sticky) area height.
-    public var minOverlapFraction: Double = 0.12
-    /// Max mean absolute signature difference (0...255) to accept a match.
-    public var matchThreshold: Double = 3.0
+    /// Minimum overlap, as a fraction of the frame height.
+    public var minOverlapFraction: Double = 0.15
+    /// Max mean absolute signature difference (0...255) to accept a match outright.
+    public var matchThreshold: Double = 6.0
     /// Max mean difference to consider two frames identical at the same position.
     public var identicalThreshold: Double = 1.0
-    /// Max mean signature difference for a row to be considered "the same" (sticky detection).
-    public var stickyRowTolerance: Double = 1.0
+    /// A shift is also accepted when its score is this fraction (or less) of the typical mismatch score:
+    /// on real, noisy screenshots the right alignment stands out far below every wrong one even when it
+    /// does not score near zero.
+    public var relativeMatchRatio: Double = 0.5
+    /// Minimum phase-correlation response (0...1) for an FFT-detected shift to be trusted.
+    public var phaseConfidence: Double = 0.30
 
     public init() {}
 
@@ -99,64 +106,129 @@ public struct OverlapStitcher: ImageStitching {
 
     func analyze(_ image: CGImage) -> Analysis? {
         let w = image.width, h = image.height
-        let bins = min(w, 128)
-        // Let CoreGraphics box-filter each row horizontally down to `bins` gray samples (native speed).
-        var sig = [UInt8](repeating: 0, count: h * bins)
-        let ok = sig.withUnsafeMutableBytes { p -> Bool in
-            guard let ctx = CGContext(data: p.baseAddress, width: bins, height: h, bitsPerComponent: 8,
-                                      bytesPerRow: bins, space: CGColorSpaceCreateDeviceGray(),
+        guard w > 0, h > 0 else { return nil }
+        // Fewer, wider bins average more pixels per column, which suppresses per-frame capture noise.
+        let bins = min(w, 96)
+        // CoreGraphics converts to full-width gray (native speed); each row is then box-averaged down to
+        // `bins` samples (exact area average like Windows: a resampling filter would ring on sharp edges).
+        var gray = [UInt8](repeating: 0, count: w * h)
+        let ok = gray.withUnsafeMutableBytes { p -> Bool in
+            guard let ctx = CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
                                       bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-            ctx.interpolationQuality = .high
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: bins, height: h))
+            ctx.interpolationQuality = .none
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
         guard ok else { return nil }
+        var sig = [UInt8](repeating: 0, count: h * bins)
+        var row = [Float](repeating: 0, count: w)
+        let edges = (0...bins).map { $0 * w / bins }
+        gray.withUnsafeBufferPointer { pg in
+            row.withUnsafeMutableBufferPointer { pr in
+                for y in 0..<h {
+                    vDSP_vfltu8(pg.baseAddress! + y * w, 1, pr.baseAddress!, 1, vDSP_Length(w))
+                    for k in 0..<bins {
+                        let s0 = edges[k], s1 = max(edges[k + 1], s0 + 1)
+                        var mean: Float = 0
+                        vDSP_meanv(pr.baseAddress! + s0, 1, &mean, vDSP_Length(s1 - s0))
+                        sig[y * bins + k] = UInt8(min(255, max(0, mean.rounded())))
+                    }
+                }
+            }
+        }
         return Analysis(w: w, h: h, bins: bins, sig: sig)
     }
 
-    // MARK: - Matching
+    // MARK: - Matching helpers
 
-    private func grayRowsEqual(_ a: Analysis, _ b: Analysis, _ row: Int) -> Bool {
-        let bins = a.bins
-        var sum = 0
-        a.sig.withUnsafeBufferPointer { pa in
-            b.sig.withUnsafeBufferPointer { pb in
-                for k in 0..<bins { sum += abs(Int(pa[row * bins + k]) - Int(pb[row * bins + k])) }
-            }
-        }
-        return Double(sum) / Double(bins) <= stickyRowTolerance
-    }
+    /// Columns used for matching: the rightmost ~4% is skipped (overlay scroll bars live there).
+    private static func usableBins(_ a: Analysis) -> Int { max(1, a.bins - max(1, a.bins * 4 / 100)) }
 
-    /// Columns (signature bins) used for matching: the rightmost ~4% is skipped, because overlay
-    /// scroll bars live there and change while scrolling.
-    private func usableBins(_ a: Analysis) -> Int { max(1, a.bins - max(1, a.bins * 4 / 100)) }
-
-    /// Mean abs difference between src row `rs` and dst row `rd` over the usable bins (stepping by `step`).
-    private func rowDiff(_ ps: UnsafeBufferPointer<UInt8>, _ pd: UnsafeBufferPointer<UInt8>,
-                         _ rs: Int, _ rd: Int, bins: Int, used: Int, step: Int = 1) -> Double {
-        var sum = 0, n = 0, j = 0
+    /// Mean absolute difference between src row `rs` and dst row `rd` over the given columns (stepping by `step`).
+    private static func rowDiff(_ ps: UnsafeBufferPointer<UInt8>, _ pd: UnsafeBufferPointer<UInt8>,
+                                _ rs: Int, _ rd: Int, bins: Int, cols: [Int], step: Int) -> Double {
         let so = rs * bins, d0 = rd * bins
-        while j < used { sum += abs(Int(ps[so + j]) - Int(pd[d0 + j])); n += 1; j += step }
+        var sum = 0, n = 0, k = 0
+        while k < cols.count { let c = cols[k]; sum += abs(Int(ps[so + c]) - Int(pd[d0 + c])); n += 1; k += step }
         return Double(sum) / Double(max(n, 1))
     }
 
+    /// Columns (bin indices) that actually change between the two frames: the scrolling content. A column
+    /// that is (near) identical at zero shift is static chrome (a sidebar/toolbar) or an empty margin, and is
+    /// excluded so that a region which scrolls in only part of its width still aligns. The whitespace of a
+    /// sparse page still changes as text scrolls through it, so a mostly-white document is kept.
+    static func activeColumns(_ a: Analysis, _ b: Analysis) -> [Int] {
+        let bins = a.bins, used = usableBins(a), h = a.h
+        let rowStep = max(1, h / 200)
+        var colDiff = [Double](repeating: 0, count: used)
+        var mx = 0.0
+        for c in 0..<used {
+            var s = 0, n = 0, r = 0
+            while r < h { s += abs(Int(a.sig[r * bins + c]) - Int(b.sig[r * bins + c])); n += 1; r += rowStep }
+            let d = Double(s) / Double(max(n, 1))
+            colDiff[c] = d
+            mx = max(mx, d)
+        }
+        let thr = max(2.0, mx * 0.2)
+        return (0..<used).filter { colDiff[$0] >= thr }
+    }
+
+    /// Vertical span [r0, r1) of rows that change between the two frames: the moving content box. The
+    /// leading/trailing rows outside it are a static top band (toolbar, URL bar) or bottom band (status bar).
+    /// Together with `activeColumns` this bounds the content box on all four sides.
+    static func activeRows(_ a: Analysis, _ b: Analysis, cols: [Int]) -> (r0: Int, r1: Int) {
+        let bins = a.bins, h = a.h
+        guard !cols.isEmpty else { return (0, h) }
+        let colStep = max(1, cols.count / 48)
+        var changes = [Bool](repeating: false, count: h)
+        for r in 0..<h {
+            var s = 0, n = 0, k = 0
+            let o = r * bins
+            while k < cols.count { s += abs(Int(a.sig[o + cols[k]]) - Int(b.sig[o + cols[k]])); n += 1; k += colStep }
+            changes[r] = Double(s) / Double(max(n, 1)) >= 2.0
+        }
+        var r0 = 0
+        while r0 < h && !changes[r0] { r0 += 1 }
+        var r1 = h
+        while r1 > r0 && !changes[r1 - 1] { r1 -= 1 }
+        if r1 - r0 < max(8, h / 8) { return (0, h) }   // too little moving content detected: trust nothing
+        return (r0, r1)
+    }
+
+    /// Fraction of rows in [r0, r1) that differ (beyond capture noise) at zero shift over the scrolling
+    /// columns. Near 0 means the same view with at most a localized change (hover highlight); a real scroll
+    /// changes almost every row.
+    static func differingRowFraction(_ a: Analysis, _ b: Analysis, cols: [Int], r0: Int, r1: Int) -> Double {
+        guard !cols.isEmpty, r1 > r0 else { return 0 }
+        let bins = a.bins, binStep = max(1, cols.count / 32)
+        var diff = 0
+        a.sig.withUnsafeBufferPointer { pa in
+            b.sig.withUnsafeBufferPointer { pb in
+                for r in r0..<r1 where rowDiff(pa, pb, r, r, bins: bins, cols: cols, step: binStep) > 4.0 { diff += 1 }
+            }
+        }
+        return Double(diff) / Double(r1 - r0)
+    }
+
     /// Robust score: mean of the best `keep` fraction of the given per-row differences.
-    private func trimmedMean(_ d: [Double], keep: Double = 0.75) -> Double {
+    private static func trimmedMean(_ d: [Double], keep: Double = 0.75) -> Double {
         guard !d.isEmpty else { return .infinity }
         let sorted = d.sorted()
         let n = max(1, Int(Double(sorted.count) * keep))
         return sorted.prefix(n).reduce(0, +) / Double(n)
     }
 
-    /// Per-row differences between src rows (r+dy) and dst rows r, for r in 0..<(h-dy).
-    func rowDiffs(src: Analysis, dst: Analysis, dy: Int, rowStep: Int = 1, binStep: Int = 1) -> [Double] {
-        let used = usableBins(dst), bins = dst.bins
+    /// Per-row differences between src rows (r+dy) and dst rows r, for r in rowStart..<(h-dy).
+    private static func rowDiffs(src: Analysis, dst: Analysis, dy: Int, cols: [Int],
+                                 rowStep: Int = 1, binStep: Int = 1, rowStart: Int = 0) -> [Double] {
+        let bins = dst.bins
         var out: [Double] = []
         src.sig.withUnsafeBufferPointer { ps in
             dst.sig.withUnsafeBufferPointer { pd in
-                var r = 0
+                var r = rowStart
                 while r < dst.h - dy {
-                    out.append(rowDiff(ps, pd, r + dy, r, bins: bins, used: used, step: binStep))
+                    out.append(rowDiff(ps, pd, r + dy, r, bins: bins, cols: cols, step: binStep))
                     r += rowStep
                 }
             }
@@ -184,57 +256,137 @@ public struct OverlapStitcher: ImageStitching {
         return (hdr, ftr)
     }
 
+    // MARK: - Relation between two frames
+
     func relate(_ a: Analysis, _ b: Analysis, canTrimFooter: Bool) -> Relation {
         let h = a.h
-        // No movement: same position matches (robustly) -> nothing new.
-        if trimmedMean(rowDiffs(src: a, dst: b, dy: 0, rowStep: 2, binStep: 2), keep: 0.9) <= identicalThreshold {
-            return .identical
-        }
+        let cols = Self.activeColumns(a, b)
+        // Almost nothing changed between the two frames: a static view, just capture noise.
+        if cols.count < max(4, Self.usableBins(a) / 8) { return .identical }
+
+        // Skip a static top band (fixed toolbar/URL bar) when scoring: included, it matches at zero shift
+        // (hiding a real scroll) and swamps the header trim at the right shift, so frames got appended whole.
+        let rowStart = Self.activeRows(a, b, cols: cols).r0
+
+        // Quality of the zero-shift alignment, over the scrolling columns only.
+        let score0 = Self.trimmedMean(Self.rowDiffs(src: a, dst: b, dy: 0, cols: cols, rowStep: 2, binStep: 2,
+                                                    rowStart: rowStart), keep: 0.9)
+        if score0 <= identicalThreshold { return .identical }
+
+        // A localized change (hover/selection highlight over an unchanged view) is not a scroll: only a small
+        // fraction of rows differ, whereas any real scroll displaces content across most of the height.
+        if Self.differingRowFraction(a, b, cols: cols, r0: 0, r1: h) < 0.15 { return .identical }
+
         let minOv = max(16, Int(Double(h) * minOverlapFraction))
-        if let m = bestShift(src: a, dst: b, minOv: minOv) {
+        if let m = bestShift(src: a, dst: b, minOv: minOv, cols: cols) {
+            // Sliding the frame doesn't align it meaningfully better than leaving it in place: the content
+            // didn't really scroll (per-frame noise). Drop it instead of duplicating a screen.
+            if score0 <= m.score + identicalThreshold { return .identical }
             return .shifted(dy: m.dy, ftr: canTrimFooter ? m.ftr : 0)
         }
-        if bestShift(src: b, dst: a, minOv: minOv) != nil { return .scrolledUp }
+        if bestShift(src: b, dst: a, minOv: minOv, cols: cols) != nil { return .scrolledUp }
         return .unmatched
     }
 
-    /// Finds dy>=1 such that src row (r+dy) == dst row r over the overlap, tolerating a translucent or
+    func bestShift(src: Analysis, dst: Analysis, minOv: Int) -> (dy: Int, ftr: Int, score: Double)? {
+        bestShift(src: src, dst: dst, minOv: minOv, cols: Self.activeColumns(src, dst))
+    }
+
+    /// Phase-correlation estimate of the vertical scroll from `src` to `dst`, computed over the moving
+    /// content box only (scrolling columns x scrolling rows), plus an alternative candidate for
+    /// periodic/repeating content.
+    func phaseGuess(src: Analysis, dst: Analysis, cols: [Int]) -> (dy: Int, response: Double, altDy: Int, altResponse: Double) {
+        let ac = cols.count
+        guard src.h > 1, ac > 0 else { return (0, 0, 0, 0) }
+        let (r0, r1) = Self.activeRows(src, dst, cols: cols)
+        let rh = r1 - r0
+        guard rh > 1 else { return (0, 0, 0, 0) }
+        var fa = [Float](repeating: 0, count: rh * ac), fb = [Float](repeating: 0, count: rh * ac)
+        for y in 0..<rh {
+            let oa = (y + r0) * src.bins, ob = (y + r0) * dst.bins, o = y * ac
+            for k in 0..<ac { fa[o + k] = Float(src.sig[oa + cols[k]]); fb[o + k] = Float(dst.sig[ob + cols[k]]) }
+        }
+        return PhaseCorrelation.detectVerticalScrollWithAlternative(fa, fb, h: rh, w: ac)
+    }
+
+    /// Finds dy >= 1 such that src row (r+dy) == dst row r over the overlap, tolerating a translucent or
     /// sticky header, an overlay footer (e.g. scroll bar) and a few disturbed rows.
     /// Returns the shift and the height of the bottom band that doesn't match (footer overlay).
-    func bestShift(src: Analysis, dst: Analysis, minOv: Int) -> (dy: Int, ftr: Int, score: Double)? {
+    func bestShift(src: Analysis, dst: Analysis, minOv: Int, cols: [Int]) -> (dy: Int, ftr: Int, score: Double)? {
         let h = dst.h
         let maxDy = h - minOv
-        guard maxDy >= 1 else { return nil }
-        // Coarse scan over every candidate offset: sampled rows/bins, median-like score (robust to
-        // header/footer bands covering up to half of the overlap). Exact scoring happens below.
-        let bins = dst.bins, used = usableBins(dst)
-        let rowStep = max(2, h / 160), binStep = max(2, used / 32)
-        var coarse: [(Int, Double)] = []
+        guard maxDy >= 1, !cols.isEmpty else { return nil }
+        let bins = dst.bins
+        let rowTol = 4.0
+        let rowStart = Self.activeRows(src, dst, cols: cols).r0
+
+        func verify(_ dy: Int) -> (ftr: Int, score: Double)? {
+            let d = Self.rowDiffs(src: src, dst: dst, dy: dy, cols: cols, rowStart: rowStart)
+            let (hdr, ftr) = Self.bands(d, rowTol: rowTol, maxHeader: h / 3, maxFooter: h / 5)
+            let coreCount = d.count - ftr - hdr
+            // Reject tiny cores: a large-dy candidate whose few rows align by chance on noisy content would
+            // otherwise beat the real, smaller shift.
+            guard coreCount >= minOv, coreCount >= d.count * 3 / 5 else { return nil }
+            return (ftr, Self.trimmedMean(Array(d[hdr..<(hdr + coreCount)]), keep: 0.9))
+        }
+
+        // Phase-correlation candidates (a few neighbouring shifts: the signature is downsampled).
+        let pg = phaseGuess(src: src, dst: dst, cols: cols)
+        var phaseDys: [Int] = []
+        func addPhaseBand(_ center: Int) {
+            let lo = max(1, center - 2), hi = min(maxDy, center + 2)
+            guard lo <= hi else { return }
+            for d0 in lo...hi where !phaseDys.contains(d0) { phaseDys.append(d0) }
+        }
+        if pg.dy >= 1 && pg.response >= phaseConfidence {
+            addPhaseBand(pg.dy)
+            if pg.altDy >= 1 && pg.altResponse >= phaseConfidence { addPhaseBand(pg.altDy) }
+            var phaseBest: (dy: Int, ftr: Int, score: Double)? = nil
+            for d0 in phaseDys {
+                if let v = verify(d0), v.score < (phaseBest?.score ?? .infinity) { phaseBest = (d0, v.ftr, v.score) }
+            }
+            // Fast path: a confident phase shift that already aligns well skips the O(maxDy·H) coarse scan.
+            if let pb = phaseBest, pb.score <= matchThreshold { return pb }
+        }
+
+        // Coarse scan over every candidate offset: sampled rows/columns, robust trimmed score.
+        let rowStep = max(2, h / 160), binStep = max(1, cols.count / 32)
+        var coarse: [(dy: Int, score: Double)] = []
         coarse.reserveCapacity(maxDy)
         var buf = [Double](); buf.reserveCapacity(h / rowStep + 1)
         src.sig.withUnsafeBufferPointer { ps in
             dst.sig.withUnsafeBufferPointer { pd in
                 for dy in 1...maxDy {
                     buf.removeAll(keepingCapacity: true)
-                    var r = 0
+                    var r = rowStart
                     while r < h - dy {
-                        buf.append(rowDiff(ps, pd, r + dy, r, bins: bins, used: used, step: binStep))
+                        buf.append(Self.rowDiff(ps, pd, r + dy, r, bins: bins, cols: cols, step: binStep))
                         r += rowStep
                     }
-                    coarse.append((dy, trimmedMean(buf, keep: 0.5)))
+                    coarse.append((dy, Self.trimmedMean(buf, keep: 0.7)))
                 }
             }
         }
-        coarse.sort { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 < $1.0 }
-        let rowTol = 4.0
+        coarse.sort { $0.score != $1.score ? $0.score < $1.score : $0.dy < $1.dy }
+        // Typical mismatch level: the median coarse score. The right shift is a strong outlier below it.
+        let baseline = coarse[coarse.count / 2].score
+        let relLimit = baseline * relativeMatchRatio
+
+        var candidates: [(dy: Int, phase: Bool)] = phaseDys.map { ($0, true) }
+        for c in coarse.prefix(16) where !phaseDys.contains(c.dy) { candidates.append((c.dy, false)) }
+
         var best: (dy: Int, ftr: Int, score: Double)? = nil
-        for (dy, _) in coarse.prefix(12) {
-            let d = rowDiffs(src: src, dst: dst, dy: dy)
-            let (hdr, ftr) = Self.bands(d, rowTol: rowTol, maxHeader: h / 3, maxFooter: h / 5)
-            let core = Array(d[hdr..<(d.count - ftr)])
-            guard core.count >= minOv / 2 else { continue }
-            let score = trimmedMean(core, keep: 0.9)
-            if score <= matchThreshold, best == nil || score < best!.score - 0.05 { best = (dy, ftr, score) }
+        var bestEff = Double.infinity
+        for (dy, phase) in candidates {
+            guard let v = verify(dy) else { continue }
+            let score = v.score
+            let accept = score <= matchThreshold
+                || (score <= relLimit && score <= baseline - matchThreshold)
+                || (phase && score <= baseline - matchThreshold)
+            guard accept else { continue }
+            // Lowest score wins; among near-ties prefer a phase-confirmed shift.
+            let eff = score - (phase ? 0.05 : 0)
+            if eff < bestEff - 0.001 { best = (dy, v.ftr, score); bestEff = eff }
         }
         return best
     }
