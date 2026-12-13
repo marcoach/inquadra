@@ -6,8 +6,9 @@ import InquadraCore
 @MainActor
 public final class ScreenCaptureService: CaptureService {
     let stitcher: ImageStitching
-    static let maxScrollFrames = 60
-    static let scrollInterval: Duration = .milliseconds(250)
+    static let maxScrollFrames = 90
+    // Capture often so consecutive frames overlap heavily: small per-step shifts stitch most reliably.
+    static let scrollInterval: Duration = .milliseconds(150)
 
     public init(stitcher: ImageStitching) { self.stitcher = stitcher }
 
@@ -139,7 +140,7 @@ public final class ScreenCaptureService: CaptureService {
         return (filter, px, scale, src)
     }
 
-    private func captureArea() async throws -> CGImage? { try await regionSession() }
+    private func captureArea() async throws -> CGImage? { try await regionSession(autoScroll: false) }
 
     /// Selects a region (smart overlay) and captures a single still frame — used by the OCR flow.
     public func captureStillRegion() async throws -> CGImage? {
@@ -183,7 +184,7 @@ public final class ScreenCaptureService: CaptureService {
         catch { throw CaptureError.failed("Cattura non riuscita: \(error.localizedDescription)") }
     }
 
-    private func captureScrolling() async throws -> CGImage? { try await regionSession() }
+    private func captureScrolling() async throws -> CGImage? { try await regionSession(autoScroll: true) }
 
     /// Small copy of a frame for the live preview (cheap to stitch).
     nonisolated static func downscale(_ img: CGImage, toWidth w: Int) -> CGImage? {
@@ -198,15 +199,16 @@ public final class ScreenCaptureService: CaptureService {
         return ctx.makeImage()
     }
 
-    /// Select a region (smart overlay), then capture frames while the user scrolls until STOP / Return.
-    private func regionSession() async throws -> CGImage? {
+    /// Select a region (smart overlay) and take a fixed capture: OK keeps it, Scroll (or `autoScroll`, the
+    /// dedicated "Cattura Scorrimento" command) captures frames while the user scrolls until STOP / Return.
+    private func regionSession(autoScroll: Bool) async throws -> CGImage? {
         guard let sel = await selectArea() else { return nil }
         let a = try await areaFilter(screen: sel.screen, globalRect: sel.globalRect)
         let panel = ScrollPanel(avoiding: sel.globalRect, on: sel.screen)
         let border = RegionBorderWindow(region: sel.globalRect)
         border.orderFrontRegardless()
         var hotKeys: [UInt32] = []
-        if let id = HotKeyCenter.shared.registerHotKey(keyCode: UInt32(kVK_Return), modifiers: 0, handler: { panel.finish(.done) }) { hotKeys.append(id) }
+        if let id = HotKeyCenter.shared.registerHotKey(keyCode: UInt32(kVK_Return), modifiers: 0, handler: { panel.defaultAction() }) { hotKeys.append(id) }
         if let id = HotKeyCenter.shared.registerHotKey(keyCode: UInt32(kVK_Escape), modifiers: 0, handler: { panel.finish(.cancel) }) { hotKeys.append(id) }
         defer {
             for id in hotKeys { HotKeyCenter.shared.unregister(id: id) }
@@ -242,6 +244,19 @@ public final class ScreenCaptureService: CaptureService {
         func grabFrame() async throws -> CGImage {
             try await grab(filter: a.filter, pixelWidth: Int(a.pixel.width), pixelHeight: Int(a.pixel.height), sourceRect: a.sourceRect)
         }
+        // 1) Fixed capture first: the result unless the user asks to scroll. It also becomes the first
+        //    frame of a scroll (the initial view, then scrolled content appended).
+        add(try await grabFrame())
+        if autoScroll { panel.startScrolling() }
+
+        // 2) Wait on the fixed shot: OK keeps it, Scroll starts scrolling, Annulla/Esc cancels.
+        while panel.outcome == nil && !panel.scrollRequested {
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        if panel.outcome == .cancel { return nil }
+        if panel.outcome == .ok { return frames.first }
+
+        // 3) Scrolling: keep grabbing until STOP (Return) or cancel (Esc).
         while panel.outcome == nil {
             add(try await grabFrame())
             if frames.count >= Self.maxScrollFrames { panel.finish(.done) }
