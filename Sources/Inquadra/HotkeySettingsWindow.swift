@@ -197,6 +197,7 @@ final class HotkeySettingsWindow: NSObject, NSWindowDelegate {
         removeMonitor()
         let close = onClose
         onSave = nil; onClose = nil
-        close?()
+        // Run after the close completes, so a follow-up alert can reopen this window cleanly.
+        DispatchQueue.main.async { close?() }
     }
 }
