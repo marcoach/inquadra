@@ -18,6 +18,7 @@ final class ScrollPanel: NSObject {
     private let dot = NSTextField(labelWithString: "●")
     private var okButton: NSButton!
     private var scrollButton: NSButton!
+    private var buttonsRow: NSStackView!
     private var blink: Timer?
     private var frames = 0
 
@@ -48,6 +49,7 @@ final class ScrollPanel: NSObject {
         okButton = Self.coloredButton("OK", color: .systemGreen, target: self, action: #selector(okTapped))
         scrollButton = Self.coloredButton("Scroll", color: .systemBlue, target: self, action: #selector(scrollTapped))
         let buttons = NSStackView(views: [cancel, okButton, scrollButton]); buttons.spacing = 10
+        buttonsRow = buttons
 
         // Live micro preview of what has been captured so far.
         preview.imageScaling = .scaleProportionallyUpOrDown
@@ -130,6 +132,19 @@ final class ScrollPanel: NSObject {
         if let image { preview.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height)) }
         self.frames = frames
         status.stringValue = state.status(frames: frames)
+    }
+
+    /// After STOP: immediate feedback while the frames are being stitched (that can take a few seconds with
+    /// many frames, and the panel stays on screen meanwhile: without it STOP/Return looked ignored).
+    func showFinishing() {
+        blink?.invalidate(); blink = nil
+        dot.alphaValue = 1
+        status.stringValue = "Unione in corso…"
+        label.stringValue = "Sto unendo \(frames) fotogrammi."
+        buttonsRow.isHidden = true
+        okButton.keyEquivalent = ""
+        scrollButton.keyEquivalent = ""
+        panel.displayIfNeeded()
     }
 
     @objc private func okTapped() { state.finish(.ok) }

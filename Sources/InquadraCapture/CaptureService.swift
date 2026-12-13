@@ -264,6 +264,7 @@ public final class ScreenCaptureService: CaptureService {
             try? await Task.sleep(for: Self.scrollInterval)
         }
         guard panel.outcome == .done else { return nil }
+        panel.showFinishing()
         // One last frame right when STOP was pressed.
         if frames.count < Self.maxScrollFrames, let last = try? await grabFrame() { add(last) }
         guard !frames.isEmpty else { return nil }
