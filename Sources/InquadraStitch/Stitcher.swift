@@ -237,18 +237,35 @@ public struct OverlapStitcher: ImageStitching {
     }
 
     /// Header/footer bands of the overlap that don't match at this shift (translucent header, overlay
-    /// scroll bar...). A band ends at the last run of >= 3 mismatching rows inside the search window,
-    /// so a few clean rows under an overlay bar don't stop the detection.
+    /// scroll bar...). A band is anchored to its edge: it must start with a run of >= 3 mismatching rows
+    /// within `gap` rows of the top (header) or bottom (footer), and it extends inward across mismatching
+    /// rows, so a few clean rows under an overlay bar (gaps up to `gap`) don't stop the detection.
+    /// Scattered mismatching rows in the middle of the overlap (sub-pixel text rendering differences on
+    /// real captures) are not a band: treating them as one cut away the overlap and rejected the right shift.
     static func bands(_ d: [Double], rowTol: Double, maxHeader: Int, maxFooter: Int) -> (Int, Int) {
-        func isRun(_ i: Int) -> Bool { i + 2 < d.count && d[i] > rowTol && d[i + 1] > rowTol && d[i + 2] > rowTol }
+        let gap = 16
+        func isRun(_ i: Int) -> Bool { i >= 0 && i + 2 < d.count && d[i] > rowTol && d[i + 1] > rowTol && d[i + 2] > rowTol }
         var hdr = 0
         let hLimit = min(maxHeader, d.count / 2)
-        var i = 0
-        while i < hLimit { if isRun(i) { hdr = min(i + 3, d.count); i += 1; while hdr < d.count, d[hdr] > rowTol { hdr += 1 } } else { i += 1 } }
+        if (0..<min(gap, hLimit)).contains(where: isRun) {
+            var last = -1, clean = 0, i = 0
+            while i < hLimit {
+                if d[i] > rowTol { last = i; clean = 0 } else { clean += 1; if clean > gap { break } }
+                i += 1
+            }
+            hdr = last + 1
+            while hdr < d.count, d[hdr] > rowTol { hdr += 1 }
+        }
         var ftr = 0
         let fStart = max(hdr, d.count - min(maxFooter, d.count / 2))
-        var j = fStart
-        while j < d.count - 2 { if isRun(j) { ftr = d.count - j; break }; j += 1 }
+        if (max(fStart, d.count - gap - 2)..<max(fStart, d.count - 2)).contains(where: isRun) {
+            var first = d.count, clean = 0, j = d.count - 1
+            while j >= fStart {
+                if d[j] > rowTol { first = j; clean = 0 } else { clean += 1; if clean > gap { break } }
+                j -= 1
+            }
+            ftr = d.count - first
+        }
         // Safety margin for anti-aliased overlay edges that fall under the tolerance.
         let pad = 4
         if hdr > 0 { hdr = min(hdr + pad, d.count) }
@@ -320,14 +337,23 @@ public struct OverlapStitcher: ImageStitching {
         let rowTol = 4.0
         let rowStart = Self.activeRows(src, dst, cols: cols).r0
 
-        func verify(_ dy: Int) -> (ftr: Int, score: Double)? {
+        func verify(_ dy: Int) -> (ftr: Int, score: Double, cut: Int)? {
             let d = Self.rowDiffs(src: src, dst: dst, dy: dy, cols: cols, rowStart: rowStart)
             let (hdr, ftr) = Self.bands(d, rowTol: rowTol, maxHeader: h / 3, maxFooter: h / 5)
             let coreCount = d.count - ftr - hdr
             // Reject tiny cores: a large-dy candidate whose few rows align by chance on noisy content would
             // otherwise beat the real, smaller shift.
             guard coreCount >= minOv, coreCount >= d.count * 3 / 5 else { return nil }
-            return (ftr, Self.trimmedMean(Array(d[hdr..<(hdr + coreCount)]), keep: 0.9))
+            return (ftr, Self.trimmedMean(Array(d[hdr..<(hdr + coreCount)]), keep: 0.9), hdr + ftr)
+        }
+
+        // A shift accepted only relative to the mismatch level must be a sharp minimum: the real alignment
+        // degrades quickly a couple of rows away, whereas a tiny shift of unrelated frames (1-2 px, close to
+        // "not moved") scores about as well as its neighbours and would otherwise be taken as a match.
+        func isSharpMinimum(_ dy: Int, _ score: Double) -> Bool {
+            let sides = [dy - 2, dy + 2].filter { $0 >= 0 && $0 <= maxDy }.compactMap { verify($0)?.score }
+            guard let nearest = sides.min() else { return true }
+            return score <= nearest * 0.5
         }
 
         // Phase-correlation candidates (a few neighbouring shifts: the signature is downsampled).
@@ -342,11 +368,18 @@ public struct OverlapStitcher: ImageStitching {
             addPhaseBand(pg.dy)
             if pg.altDy >= 1 && pg.altResponse >= phaseConfidence { addPhaseBand(pg.altDy) }
             var phaseBest: (dy: Int, ftr: Int, score: Double)? = nil
+            var phaseCut = Int.max
             for d0 in phaseDys {
-                if let v = verify(d0), v.score < (phaseBest?.score ?? .infinity) { phaseBest = (d0, v.ftr, v.score) }
+                guard let v = verify(d0) else { continue }
+                let s0 = phaseBest?.score ?? .infinity
+                if v.score < s0 - 0.001 || (v.score < s0 + 0.001 && v.cut < phaseCut) {
+                    phaseBest = (d0, v.ftr, v.score); phaseCut = v.cut
+                }
             }
-            // Fast path: a confident phase shift that already aligns well skips the O(maxDy·H) coarse scan.
-            if let pb = phaseBest, pb.score <= matchThreshold { return pb }
+            // Fast path: a confident phase shift that aligns (near) exactly skips the O(maxDy·H) coarse scan.
+            // Only a near-exact score: on sparse line-periodic text (a terminal) a shift off by whole lines
+            // still scores under `matchThreshold`, and must lose to the real one in the full scan below.
+            if let pb = phaseBest, pb.score <= 1.5 { return pb }
         }
 
         // Coarse scan over every candidate offset: sampled rows/columns, robust trimmed score.
@@ -376,17 +409,37 @@ public struct OverlapStitcher: ImageStitching {
         for c in coarse.prefix(16) where !phaseDys.contains(c.dy) { candidates.append((c.dy, false)) }
 
         var best: (dy: Int, ftr: Int, score: Double)? = nil
-        var bestEff = Double.infinity
+        var bestEff = Double.infinity, bestCut = Int.max
         for (dy, phase) in candidates {
             guard let v = verify(dy) else { continue }
             let score = v.score
-            let accept = score <= matchThreshold
-                || (score <= relLimit && score <= baseline - matchThreshold)
+            let relative = (score <= relLimit && score <= baseline - matchThreshold)
                 || (phase && score <= baseline - matchThreshold)
-            guard accept else { continue }
-            // Lowest score wins; among near-ties prefer a phase-confirmed shift.
+            guard score <= matchThreshold || (relative && isSharpMinimum(dy, score)) else { continue }
+            // Lowest score wins; among near-ties prefer a phase-confirmed shift, then the one that had to
+            // discard fewer rows as header/footer (a shift a few rows off can hide its mismatching edge rows
+            // in the bands and tie the real one).
             let eff = score - (phase ? 0.05 : 0)
-            if eff < bestEff - 0.001 { best = (dy, v.ftr, score); bestEff = eff }
+            if eff < bestEff - 0.001 || (eff < bestEff + 0.001 && v.cut < bestCut) {
+                best = (dy, v.ftr, score); bestEff = eff; bestCut = v.cut
+            }
+        }
+        // Local refinement: on sparse, line-periodic text the coarse scan ties many offsets at ~0 (blank rows
+        // dominate its trimmed score), so the exact shift may be missing from the candidates while one a few
+        // rows off was accepted. Any neighbour that verifies strictly better is the real alignment.
+        if var b = best {
+            var cut = bestCut
+            var improved = true
+            while improved {
+                improved = false
+                for d0 in max(1, b.dy - 3)...min(maxDy, b.dy + 3) where d0 != b.dy {
+                    guard let v = verify(d0) else { continue }
+                    if v.score < b.score - 0.001 || (v.score < b.score + 0.001 && v.cut < cut) {
+                        b = (d0, v.ftr, v.score); cut = v.cut; improved = true
+                    }
+                }
+            }
+            best = b
         }
         return best
     }
