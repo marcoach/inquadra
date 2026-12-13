@@ -39,6 +39,11 @@ flowchart TD
         B7[B7 Test di regressione<br/>portati da Windows]
     end
 
+    subgraph FIX [Correzioni dal tuo test del 13-12]
+        D1[D1 Stitcher su catture reali:<br/>ripete invece di appendere]
+        D2[D2 ⌃⇧4: Invio non fa STOP]
+    end
+
     C1[C1 README sezione macOS]
     C2[C2 Build + installazione app<br/>test manuale tuo]
     C3[C3 Push su GitLab<br/>+ cherry-pick su GitHub]
@@ -53,30 +58,29 @@ flowchart TD
     A3 --> C1
     A4 --> C1
     A3 & A5 & B7 & C1 --> C2
-    C2 --> C3
+    C2 --> D1 & D2
+    B7 --> D1
+    D1 & D2 --> C3
 
     class ROOT todo
     class C3 todo
-    class A4 test
-    class B6 done
-    class B1,B2,B3,B4,B5,B7 done
-    class A5 test
-    class C1 done
-    class A1,A2a,A2b,A2c,A3 test
-    class C2 test
+    class A1,A2a,A2b,A2c,A3,A5,B1,B2,B3,B4,B6,C1 done
+    class A4,C2 test
+    class D1,D2 wip
+    class B5,B7 done
 ```
 
 ## Stato
 
 | Task | Descrizione | Dipende da | Chi | Stato |
 |------|-------------|-----------|-----|-------|
-| A1 | Finestra About con autore e link GitHub | — | agente UI-1 | da testare / tuo OK |
-| A2a | Scorciatoie: modello, salvataggio in UserDefaults, controllo duplicati, predefiniti | — | agente UI-1 | da testare / tuo OK |
-| A2b | Ri-registrazione a caldo, avviso se il sistema rifiuta la combinazione | A2a | agente UI-1 | da testare / tuo OK |
-| A2c | Finestra "Scorciatoie…" (clic su azione → premi combinazione, Ripristina predefiniti) | A2b | agente UI-1 | da testare / tuo OK |
-| A3 | Menu della barra dei menu nello stesso ordine del tray Windows | A1, A2c | agente UI-1 | da testare / tuo OK |
+| A1 | Finestra About con autore e link GitHub | — | agente UI-1 | fatto |
+| A2a | Scorciatoie: modello, salvataggio in UserDefaults, controllo duplicati, predefiniti | — | agente UI-1 | fatto |
+| A2b | Ri-registrazione a caldo, avviso se il sistema rifiuta la combinazione | A2a | agente UI-1 | fatto |
+| A2c | Finestra "Scorciatoie…" (clic su azione → premi combinazione, Ripristina predefiniti) | A2b | agente UI-1 | fatto |
+| A3 | Menu della barra dei menu nello stesso ordine del tray Windows | A1, A2c | agente UI-1 | fatto |
 | A4 | Pannello di cattura [Annulla] [OK] [Scroll]→STOP, Invio/Esc, ⌃⇧4 diretto in scorrimento | — | agente UI-2 | da testare / tuo OK |
-| A5 | Feedback "✓ Salvato nella libreria" nell'editor | — | direttore | da testare / tuo OK |
+| A5 | Feedback "✓ Salvato nella libreria" nell'editor | — | direttore | fatto |
 | B1 | Stitcher: match relativo al rumore, rifiuto overlap minimo, frame fermi, overlap min 15% | — | direttore | fatto |
 | B2 | Stitcher: colonne statiche escluse, pagine bianche sparse | B1 | direttore | fatto |
 | B3 | Stitcher: content box su 4 lati (bande fisse alto/basso) | B2 | direttore | fatto |
@@ -86,4 +90,6 @@ flowchart TD
 | B7 | Test di regressione dello stitcher portati da Windows | B5, B6 | direttore | fatto |
 | C1 | README sezione macOS: flusso OK/Scroll/STOP e scorciatoie | A3, A4 | direttore | fatto |
 | C2 | Build, installazione in /Applications e tuo test manuale | A3, A5, B7, C1 | direttore | da testare / tuo OK |
-| C3 | Push su GitLab (origin) e cherry-pick su GitHub | C2 | direttore | da fare |
+| D1 | Stitcher: sulle catture reali (terminale, con e senza parte fissa) ripete il contenuto invece di appendere | B7, C2 | direttore | in esecuzione |
+| D2 | Cattura a scorrimento ⌃⇧4: Invio non fa STOP | A4, C2 | direttore | in esecuzione |
+| C3 | Push su GitLab (origin) e cherry-pick su GitHub | D1, D2 | direttore | da fare |
