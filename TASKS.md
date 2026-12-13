@@ -66,8 +66,8 @@ flowchart TD
     class C3 todo
     class A1,A2a,A2b,A2c,A3,A5,B1,B2,B3,B4,B6,C1 done
     class A4,C2 test
-    class D1,D2 wip
     class B5,B7 done
+    class D1,D2 test
 ```
 
 ## Stato
@@ -90,6 +90,6 @@ flowchart TD
 | B7 | Test di regressione dello stitcher portati da Windows | B5, B6 | direttore | fatto |
 | C1 | README sezione macOS: flusso OK/Scroll/STOP e scorciatoie | A3, A4 | direttore | fatto |
 | C2 | Build, installazione in /Applications e tuo test manuale | A3, A5, B7, C1 | direttore | da testare / tuo OK |
-| D1 | Stitcher: sulle catture reali (terminale, con e senza parte fissa) ripete il contenuto invece di appendere | B7, C2 | direttore | in esecuzione |
-| D2 | Cattura a scorrimento ⌃⇧4: Invio non fa STOP | A4, C2 | direttore | in esecuzione |
+| D1 | Stitcher: sulle catture reali (terminale, con e senza parte fissa) ripete il contenuto invece di appendere. Corretto: righe sparse non sono più prese per barre fisse, match più rigorosi su testo ripetitivo | B7, C2 | direttore | da testare / tuo OK |
+| D2 | Cattura a scorrimento ⌃⇧4: Invio non fa STOP. Dopo STOP il pannello ora mostra subito "Unione in corso…" | A4, C2 | direttore | da testare / tuo OK |
 | C3 | Push su GitLab (origin) e cherry-pick su GitHub | D1, D2 | direttore | da fare |
