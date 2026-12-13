@@ -118,4 +118,35 @@ final class TerminalCaptureTests: XCTestCase {
             XCTAssertGreaterThan(dy, 2, "unrelated frames matched at a tiny shift")
         }
     }
+    /// Real case: the scrolling area is on top (a preview) and a docked terminal panel almost half the frame
+    /// tall stays still below it, with a blinking cursor. The static panel must not be matched, repeated, or
+    /// stitched in between: it appears once, at the end.
+    func testScrollingTopWithLargeStaticBottomPanel() throws {
+        let W = 900, FH = 1300, tabs = 60, panelTop = 720
+        let content = Self.renderTerminal(width: W, lines: Self.checklist())   // the scrolling preview
+        let panelText = Self.renderTerminal(width: W, lines: Array(TerminalCaptureTests.checklist().suffix(40)))
+        let steps = [0, 68, 0, 102, 136, 34, 170, 68, 0, 102, 204, 68]
+        var frames: [CGImage] = []
+        var y = 0
+        for (i, s) in steps.enumerated() {
+            y += s
+            let ctx = CGContext(data: nil, width: W, height: FH, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            // CoreGraphics y grows upward: top of the frame is at FH.
+            ctx.setFillColor(CGColor(red: 0.2, green: 0.2, blue: 0.22, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: FH - tabs, width: W, height: tabs))                          // tab bar
+            let scrollH = panelTop - tabs
+            ctx.draw(content.cropping(to: CGRect(x: 0, y: y, width: W, height: scrollH))!,
+                     in: CGRect(x: 0, y: FH - panelTop, width: W, height: scrollH))                 // preview
+            ctx.draw(panelText.cropping(to: CGRect(x: 0, y: 0, width: W, height: FH - panelTop))!,
+                     in: CGRect(x: 0, y: 0, width: W, height: FH - panelTop))                       // terminal
+            if i % 2 == 1 {                                                                        // cursor
+                ctx.setFillColor(CGColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1))
+                ctx.fill(CGRect(x: 40, y: 30, width: 14, height: 30))
+            }
+            frames.append(ctx.makeImage()!)
+        }
+        let out = try XCTUnwrap(OverlapStitcher().stitch(frames))
+        XCTAssertEqual(out.height, FH + y, "the static panel must appear once")
+    }
 }

@@ -56,7 +56,10 @@ public struct OverlapStitcher: ImageStitching {
         var imgs: [CGImage] = [first]
         var slices: [Slice] = [Slice(frame: 0, y: 0, n: min(h, maxOutputHeight))]
         var total = slices[0].n
-        var pending: Slice? = nil   // footer of the latest frame, appended at the end
+        // Row of the latest kept frame up to which its content is in the output. The rows below it (its
+        // footer: overlay bar or docked static panel) are appended once, at the end or before an unmatched
+        // frame.
+        var lastEnd = h
 
         func append(_ s: Slice) {
             let n = min(s.n, maxOutputHeight - total)
@@ -64,40 +67,44 @@ public struct OverlapStitcher: ImageStitching {
             slices.append(Slice(frame: s.frame, y: s.y, n: n))
             total += n
         }
+        func trim(_ k: Int) {
+            var k = k
+            while k > 0, var last = slices.last, slices.count > 1 || last.n > k {
+                let cut = min(k, last.n)
+                last.n -= cut; total -= cut; k -= cut
+                if last.n == 0 { slices.removeLast() } else { slices[slices.count - 1] = last }
+            }
+        }
+        func appendFooter() {
+            if lastEnd < h { append(Slice(frame: imgs.count - 1, y: lastEnd, n: h - lastEnd)) }
+        }
 
         for f in frames.dropFirst() {
             if total >= maxOutputHeight { break }
             guard f.width == w, f.height == h, let cur = analyze(f) else { continue }
-            let canTrim: Bool = {
-                guard pending == nil, let last = slices.last else { return pending != nil }
-                return last.y + last.n == h && last.frame == imgs.count - 1
-            }()
-            switch relate(prev, cur, canTrimFooter: pending != nil || canTrim) {
+            switch relate(prev, cur, canTrimFooter: true) {
             case .identical, .scrolledUp:
                 continue
             case .unmatched:
-                if let p = pending { append(p); pending = nil }
+                appendFooter()
                 imgs.append(f)
                 append(Slice(frame: imgs.count - 1, y: 0, n: h))
+                lastEnd = h
                 prev = cur
             case .shifted(let dy, let ftr):
+                // The match verified the previous frame down to row h-ftr: its output must end exactly there
+                // (trim what was appended beyond, or add what is missing), then the new frame contributes the
+                // rows revealed above its own footer. Footers may differ in height from frame to frame.
+                let validEnd = h - ftr
+                if lastEnd > validEnd { trim(lastEnd - validEnd) }
+                else if lastEnd < validEnd { append(Slice(frame: imgs.count - 1, y: lastEnd, n: validEnd - lastEnd)) }
                 imgs.append(f)
-                let idx = imgs.count - 1
-                if ftr > 0 {
-                    if pending == nil, var last = slices.last {
-                        last.n -= ftr
-                        total -= ftr
-                        slices[slices.count - 1] = last
-                    }
-                    pending = Slice(frame: idx, y: h - ftr, n: ftr)
-                } else if let p = pending {
-                    append(p); pending = nil
-                }
-                append(Slice(frame: idx, y: h - ftr - dy, n: dy))
+                append(Slice(frame: imgs.count - 1, y: validEnd - dy, n: dy))
+                lastEnd = validEnd
                 prev = cur
             }
         }
-        if let p = pending { append(p) }
+        appendFooter()
         if slices.count == 1, slices[0].n == h { return first }
         return compose(slices, images: imgs, width: w, height: total)
     }
@@ -188,10 +195,30 @@ public struct OverlapStitcher: ImageStitching {
             while k < cols.count { s += abs(Int(a.sig[o + cols[k]]) - Int(b.sig[o + cols[k]])); n += 1; k += colStep }
             changes[r] = Double(s) / Double(max(n, 1)) >= 2.0
         }
+        // A small island of change inside a static band (a blinking cursor or a clock in a docked panel)
+        // does not belong to the scrolling region: skip islands up to `island` rows tall that are separated
+        // from the rest by at least `gap` unchanged rows.
+        let island = max(4, h / 20), gap = max(8, h / 10)
         var r0 = 0
-        while r0 < h && !changes[r0] { r0 += 1 }
+        while true {
+            while r0 < h && !changes[r0] { r0 += 1 }
+            var k = r0
+            while k < h && changes[k] { k += 1 }
+            var g = k
+            while g < h && !changes[g] { g += 1 }
+            guard r0 < h, k - r0 <= island, g - k >= gap, g < h else { break }
+            r0 = g
+        }
         var r1 = h
-        while r1 > r0 && !changes[r1 - 1] { r1 -= 1 }
+        while true {
+            while r1 > r0 && !changes[r1 - 1] { r1 -= 1 }
+            var k = r1
+            while k > r0 && changes[k - 1] { k -= 1 }
+            var g = k
+            while g > r0 && !changes[g - 1] { g -= 1 }
+            guard r1 > r0, r1 - k <= island, k - g >= gap, g > r0 else { break }
+            r1 = g
+        }
         if r1 - r0 < max(8, h / 8) { return (0, h) }   // too little moving content detected: trust nothing
         return (r0, r1)
     }
@@ -219,15 +246,17 @@ public struct OverlapStitcher: ImageStitching {
         return sorted.prefix(n).reduce(0, +) / Double(n)
     }
 
-    /// Per-row differences between src rows (r+dy) and dst rows r, for r in rowStart..<(h-dy).
+    /// Per-row differences between src rows (r+dy) and dst rows r, for r in rowStart..<(rowEnd-dy)
+    /// (rowEnd defaults to the frame height).
     private static func rowDiffs(src: Analysis, dst: Analysis, dy: Int, cols: [Int],
-                                 rowStep: Int = 1, binStep: Int = 1, rowStart: Int = 0) -> [Double] {
+                                 rowStep: Int = 1, binStep: Int = 1, rowStart: Int = 0, rowEnd: Int? = nil) -> [Double] {
         let bins = dst.bins
         var out: [Double] = []
+        let end = min(dst.h, rowEnd ?? dst.h) - dy
         src.sig.withUnsafeBufferPointer { ps in
             dst.sig.withUnsafeBufferPointer { pd in
                 var r = rowStart
-                while r < dst.h - dy {
+                while r < end {
                     out.append(rowDiff(ps, pd, r + dy, r, bins: bins, cols: cols, step: binStep))
                     r += rowStep
                 }
@@ -331,20 +360,28 @@ public struct OverlapStitcher: ImageStitching {
     /// Returns the shift and the height of the bottom band that doesn't match (footer overlay).
     func bestShift(src: Analysis, dst: Analysis, minOv: Int, cols: [Int]) -> (dy: Int, ftr: Int, score: Double)? {
         let h = dst.h
-        let maxDy = h - minOv
-        guard maxDy >= 1, !cols.isEmpty else { return nil }
+        guard !cols.isEmpty else { return nil }
         let bins = dst.bins
         let rowTol = 4.0
-        let rowStart = Self.activeRows(src, dst, cols: cols).r0
+        // The scrolling region: rows that change between the two frames. A static band above it (toolbar)
+        // or below it (a docked panel, e.g. an editor's terminal under a scrolling preview, even half the
+        // frame tall) is left out of the matching, and the bottom one is returned as part of the footer.
+        // Only a substantial still band counts (>= 1/8 of the frame): a few blank rows that happen to sit at
+        // the same place in both frames are scrolling content, and cutting them shrinks the overlap.
+        let (rowStart, activeEnd) = Self.activeRows(src, dst, cols: cols)
+        let rowEnd = h - activeEnd >= h / 8 ? activeEnd : h
+        let staticBottom = h - rowEnd
+        let maxDy = min(h, rowEnd) - rowStart - minOv
+        guard maxDy >= 1 else { return nil }
 
         func verify(_ dy: Int) -> (ftr: Int, score: Double, cut: Int)? {
-            let d = Self.rowDiffs(src: src, dst: dst, dy: dy, cols: cols, rowStart: rowStart)
+            let d = Self.rowDiffs(src: src, dst: dst, dy: dy, cols: cols, rowStart: rowStart, rowEnd: rowEnd)
             let (hdr, ftr) = Self.bands(d, rowTol: rowTol, maxHeader: h / 3, maxFooter: h / 5)
             let coreCount = d.count - ftr - hdr
             // Reject tiny cores: a large-dy candidate whose few rows align by chance on noisy content would
             // otherwise beat the real, smaller shift.
             guard coreCount >= minOv, coreCount >= d.count * 3 / 5 else { return nil }
-            return (ftr, Self.trimmedMean(Array(d[hdr..<(hdr + coreCount)]), keep: 0.9), hdr + ftr)
+            return (ftr + staticBottom, Self.trimmedMean(Array(d[hdr..<(hdr + coreCount)]), keep: 0.9), hdr + ftr)
         }
 
         // A shift accepted only relative to the mismatch level must be a sharp minimum: the real alignment
@@ -392,7 +429,7 @@ public struct OverlapStitcher: ImageStitching {
                 for dy in 1...maxDy {
                     buf.removeAll(keepingCapacity: true)
                     var r = rowStart
-                    while r < h - dy {
+                    while r < rowEnd - dy {
                         buf.append(Self.rowDiff(ps, pd, r + dy, r, bins: bins, cols: cols, step: binStep))
                         r += rowStep
                     }
