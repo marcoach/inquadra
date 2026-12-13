@@ -65,9 +65,10 @@ flowchart TD
     class ROOT todo
     class C3 todo
     class A1,A2a,A2b,A2c,A3,A5,B1,B2,B3,B4,B6,C1 done
-    class A4,C2 test
+    class C2 test
     class B5,B7 done
-    class D1,D2 test
+    class D1 test
+    class A4,D2 done
 ```
 
 ## Stato
@@ -79,7 +80,7 @@ flowchart TD
 | A2b | Ri-registrazione a caldo, avviso se il sistema rifiuta la combinazione | A2a | agente UI-1 | fatto |
 | A2c | Finestra "Scorciatoie…" (clic su azione → premi combinazione, Ripristina predefiniti) | A2b | agente UI-1 | fatto |
 | A3 | Menu della barra dei menu nello stesso ordine del tray Windows | A1, A2c | agente UI-1 | fatto |
-| A4 | Pannello di cattura [Annulla] [OK] [Scroll]→STOP, Invio/Esc, ⌃⇧4 diretto in scorrimento | — | agente UI-2 | da testare / tuo OK |
+| A4 | Pannello di cattura [Annulla] [OK] [Scroll]→STOP, Invio/Esc, ⌃⇧4 diretto in scorrimento | — | agente UI-2 | fatto |
 | A5 | Feedback "✓ Salvato nella libreria" nell'editor | — | direttore | fatto |
 | B1 | Stitcher: match relativo al rumore, rifiuto overlap minimo, frame fermi, overlap min 15% | — | direttore | fatto |
 | B2 | Stitcher: colonne statiche escluse, pagine bianche sparse | B1 | direttore | fatto |
@@ -90,6 +91,6 @@ flowchart TD
 | B7 | Test di regressione dello stitcher portati da Windows | B5, B6 | direttore | fatto |
 | C1 | README sezione macOS: flusso OK/Scroll/STOP e scorciatoie | A3, A4 | direttore | fatto |
 | C2 | Build, installazione in /Applications e tuo test manuale | A3, A5, B7, C1 | direttore | da testare / tuo OK |
-| D1 | Stitcher: sulle catture reali (terminale, con e senza parte fissa) ripete il contenuto invece di appendere. Corretto: righe sparse non sono più prese per barre fisse, match più rigorosi su testo ripetitivo | B7, C2 | direttore | da testare / tuo OK |
-| D2 | Cattura a scorrimento ⌃⇧4: Invio non fa STOP. Dopo STOP il pannello ora mostra subito "Unione in corso…" | A4, C2 | direttore | da testare / tuo OK |
+| D1 | Stitcher: sulle catture reali (terminale, con e senza parte fissa) ripete il contenuto invece di appendere. Corretto: righe sparse non sono più prese per barre fisse, match più rigorosi su testo ripetitivo. 2° giro (cattura errata 4): area che scorre in alto con pannello fisso in basso | B7, C2 | direttore | da testare / tuo OK |
+| D2 | Cattura a scorrimento ⌃⇧4: Invio non fa STOP. Dopo STOP il pannello ora mostra subito "Unione in corso…" | A4, C2 | direttore | fatto |
 | C3 | Push su GitLab (origin) e cherry-pick su GitHub | D1, D2 | direttore | da fare |
