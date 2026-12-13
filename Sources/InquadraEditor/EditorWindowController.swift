@@ -22,6 +22,9 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
     private let blurPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let highlightPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let zoomLabel = NSTextField(labelWithString: "100%")
+    /// Short confirmation shown in the bottom bar (e.g. after Salva), cleared after a few seconds.
+    private let statusLabel = NSTextField(labelWithString: "")
+    private var statusClearWork: DispatchWorkItem?
     private let undoButton = NSButton(title: "Annulla", target: nil, action: nil)
     private let redoButton = NSButton(title: "Ripeti", target: nil, action: nil)
     private let removeCropButton = NSButton(title: "Rimuovi ritaglio", target: nil, action: nil)
@@ -144,6 +147,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
         redoButton.target = self; redoButton.action = #selector(redoPressed)
         removeCropButton.target = self; removeCropButton.action = #selector(removeCropPressed)
         for b in [undoButton, redoButton, removeCropButton] { b.bezelStyle = .rounded; bottom.addArrangedSubview(b) }
+        statusLabel.textColor = .systemGreen
+        bottom.addArrangedSubview(statusLabel)
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         bottom.addArrangedSubview(spacer)
         bottom.addArrangedSubview(NSTextField(labelWithString: "Trascina"))
@@ -155,6 +160,9 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
         let copy = NSButton(title: "Copia", target: self, action: #selector(copyPressed))
         let save = NSButton(title: "Salva", target: self, action: #selector(savePressed))
         save.bezelStyle = .rounded; save.keyEquivalent = ""
+        save.toolTip = "Salva le modifiche nella libreria di Inquadra"
+        export.toolTip = "Esporta l'immagine su un file (PNG, JPEG, PDF)"
+        copy.toolTip = "Copia l'immagine negli appunti"
         for b in [export, copy, save] { b.bezelStyle = .rounded; bottom.addArrangedSubview(b) }
 
         let root = NSStackView(views: [toolRow, optRow, scrollView, bottom])
@@ -334,6 +342,15 @@ final class EditorWindowController: NSObject, NSWindowDelegate {
         onSave(img, data)
         session.markSaved()
         window.isDocumentEdited = false
+        flashStatus("✓ Salvato nella libreria")
+    }
+
+    private func flashStatus(_ text: String) {
+        statusLabel.stringValue = text
+        statusClearWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.statusLabel.stringValue = "" }
+        statusClearWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
     }
     private func doCopy() { exporter.copyToPasteboard(renderedImage()) }
 
