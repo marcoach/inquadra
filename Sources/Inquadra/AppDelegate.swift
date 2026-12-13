@@ -18,31 +18,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let ocrWindow = OCRResultWindow()
     private var isCapturing = false
 
-    /// Hotkeys: ⇧⌘S area, ⌃⇧2 window, ⌃⇧3 full screen, ⌃⇧4 scrolling, ⌃⇧L library.
-    private let hotkeys: [(mode: CaptureMode, key: Int, label: String, carbon: UInt32, mask: NSEvent.ModifierFlags)] = [
-        (.area, kVK_ANSI_S, "s", UInt32(cmdKey | shiftKey), [.command, .shift]),
-        (.window, kVK_ANSI_2, "2", UInt32(controlKey | shiftKey), [.control, .shift]),
-        (.fullScreen, kVK_ANSI_3, "3", UInt32(controlKey | shiftKey), [.control, .shift]),
-        (.scrolling, kVK_ANSI_4, "4", UInt32(controlKey | shiftKey), [.control, .shift]),
-    ]
-    private let hotkeyModifiers = UInt32(controlKey | shiftKey)
+    /// Customizable global hotkeys (defaults: ⇧⌘S area, ⌃⇧2 window, ⌃⇧3 full screen, ⌃⇧4 scrolling,
+    /// ⌃⇧5 OCR, ⌃⇧L library), persisted in UserDefaults.
+    private var hotkeySettings = HotkeySettings.load()
+    private var hotkeyIDs: [UInt32] = []
+    private var actionMenuItems: [HotkeyAction: NSMenuItem] = [:]
+    private let hotkeyWindow = HotkeySettingsWindow()
+    private let aboutWindow = AboutWindow()
     private var loginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setUpMainMenu()
         setUpStatusItem()
-        for hk in hotkeys {
-            let mode = hk.mode
-            HotKeyCenter.shared.register(keyCode: UInt32(hk.key), modifiers: hk.carbon) { [weak self] in
-                self?.startCapture(mode)
-            }
-        }
-        HotKeyCenter.shared.register(keyCode: UInt32(kVK_ANSI_L), modifiers: hotkeyModifiers) { [weak self] in
-            self?.showLibrary()
-        }
-        HotKeyCenter.shared.register(keyCode: UInt32(kVK_ANSI_5), modifiers: hotkeyModifiers) { [weak self] in
-            self?.startOCR()
-        }
+        let failed = registerHotkeys()
+        if !failed.isEmpty { showHotkeyFailures(failed) }
         enableLaunchAtLoginOnFirstRun()
         if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
     }
@@ -70,6 +59,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch { showError(error) }
         refreshLoginItem()
     }
+
+    // MARK: Hotkeys
+
+    /// (Re)registers the global hotkeys from `hotkeySettings`; returns the actions the system refused.
+    /// Only our own registrations are released, so temporary ones (e.g. the scroll panel's Return/Esc) survive.
+    @discardableResult
+    private func registerHotkeys() -> [HotkeyAction] {
+        unregisterHotkeys()
+        var failed: [HotkeyAction] = []
+        for action in HotkeyAction.allCases {
+            let combo = hotkeySettings[action]
+            let id = HotKeyCenter.shared.registerHotKey(keyCode: combo.keyCode, modifiers: combo.modifiers) { [weak self] in
+                self?.perform(action)
+            }
+            if let id { hotkeyIDs.append(id) } else { failed.append(action) }
+        }
+        return failed
+    }
+
+    private func unregisterHotkeys() {
+        for id in hotkeyIDs { HotKeyCenter.shared.unregister(id: id) }
+        hotkeyIDs.removeAll()
+    }
+
+    private func perform(_ action: HotkeyAction) {
+        switch action {
+        case .ocr: startOCR()
+        case .library: showLibrary()
+        default: if let mode = action.captureMode { startCapture(mode) }
+        }
+    }
+
+    private func showHotkeySettings() {
+        // Release the live hotkeys while editing, so pressing a bound combo records it instead of capturing.
+        unregisterHotkeys()
+        var saved = false
+        hotkeyWindow.show(current: hotkeySettings, onSave: { [weak self] new in
+            guard let self else { return }
+            self.hotkeySettings = new
+            new.save()
+            self.updateMenuKeyEquivalents()
+            saved = true
+        }, onClose: { [weak self] in
+            guard let self else { return }
+            let failed = self.registerHotkeys()
+            if !failed.isEmpty { self.showHotkeyFailures(failed) }
+            else if saved { NSLog("Inquadra: scorciatoie aggiornate") }
+        })
+    }
+
+    private func showHotkeyFailures(_ failed: [HotkeyAction]) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Alcune scorciatoie non sono disponibili"
+        let list = failed.map { "  • \($0.label) (\(hotkeySettings[$0].displayString))" }.joined(separator: "\n")
+        alert.informativeText = "Il sistema ha rifiutato queste combinazioni (riservate o già in uso) e sono state ignorate:\n\n"
+            + list + "\n\nApri “Scorciatoie…” dal menu di Inquadra e scegline altre."
+        alert.addButton(withTitle: "Scorciatoie…")
+        alert.addButton(withTitle: "Chiudi")
+        if alert.runModal() == .alertFirstButtonReturn { showHotkeySettings() }
+    }
+
+    private func updateMenuKeyEquivalents() {
+        for (action, item) in actionMenuItems {
+            let combo = hotkeySettings[action]
+            item.keyEquivalent = combo.menuKeyEquivalent
+            item.keyEquivalentModifierMask = combo.menuKeyEquivalent.isEmpty ? [] : Self.menuModifiers(combo)
+        }
+    }
+
+    private static func menuModifiers(_ combo: HotkeyCombo) -> NSEvent.ModifierFlags {
+        var m: NSEvent.ModifierFlags = []
+        if combo.modifiers & HotkeyCombo.command != 0 { m.insert(.command) }
+        if combo.modifiers & HotkeyCombo.shift != 0 { m.insert(.shift) }
+        if combo.modifiers & HotkeyCombo.option != 0 { m.insert(.option) }
+        if combo.modifiers & HotkeyCombo.control != 0 { m.insert(.control) }
+        return m
+    }
+
+    @objc private func menuHotkeys() { showHotkeySettings() }
+
+    @objc private func menuAbout() { aboutWindow.show() }
 
     func applicationWillTerminate(_ notification: Notification) {
         HotKeyCenter.shared.unregisterAll()
@@ -111,32 +183,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setUpStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: "Inquadra")
+        // Same order as the Windows tray menu.
         let menu = NSMenu()
-        for hk in hotkeys {
-            let item = NSMenuItem(title: "Cattura \(hk.mode.displayName)", action: #selector(menuCapture(_:)), keyEquivalent: hk.label)
-            item.keyEquivalentModifierMask = hk.mask
-            item.representedObject = hk.mode.rawValue
+        for action in HotkeyAction.allCases where action.captureMode != nil {
+            let item = NSMenuItem(title: action.label, action: #selector(menuCapture(_:)), keyEquivalent: "")
+            item.representedObject = action.captureMode!.rawValue
             item.target = self
+            actionMenuItems[action] = item
             menu.addItem(item)
         }
-        let ocr = NSMenuItem(title: "Estrai testo (OCR)", action: #selector(menuOCR), keyEquivalent: "5")
-        ocr.keyEquivalentModifierMask = [.control, .shift]
+        let ocr = NSMenuItem(title: HotkeyAction.ocr.label, action: #selector(menuOCR), keyEquivalent: "")
         ocr.target = self
+        actionMenuItems[.ocr] = ocr
         menu.addItem(ocr)
         menu.addItem(.separator())
-        let lib = NSMenuItem(title: "Apri libreria", action: #selector(menuLibrary), keyEquivalent: "l")
-        lib.keyEquivalentModifierMask = [.control, .shift]
+        let lib = NSMenuItem(title: HotkeyAction.library.label, action: #selector(menuLibrary), keyEquivalent: "")
         lib.target = self
+        actionMenuItems[.library] = lib
         menu.addItem(lib)
         let open = NSMenuItem(title: "Apri immagine…", action: #selector(menuOpenFile), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
         menu.addItem(.separator())
+        let keys = NSMenuItem(title: "Scorciatoie…", action: #selector(menuHotkeys), keyEquivalent: "")
+        keys.target = self
+        menu.addItem(keys)
         loginItem = NSMenuItem(title: "Avvia all'accesso", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         loginItem.target = self
         menu.addItem(loginItem)
         menu.addItem(.separator())
+        let about = NSMenuItem(title: "Informazioni su Inquadra…", action: #selector(menuAbout), keyEquivalent: "")
+        about.target = self
+        menu.addItem(about)
         menu.addItem(NSMenuItem(title: "Esci da Inquadra", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        updateMenuKeyEquivalents()
         statusItem.menu = menu
     }
 

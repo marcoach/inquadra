@@ -13,6 +13,7 @@ let package = Package(
         .target(name: "InquadraLibrary", dependencies: ["InquadraCore"]),
         .executableTarget(name: "Inquadra",
                           dependencies: ["InquadraCore", "InquadraCapture", "InquadraStitch", "InquadraEditor", "InquadraLibrary"]),
+        .testTarget(name: "CoreTests", dependencies: ["InquadraCore"]),
         .testTarget(name: "CaptureTests", dependencies: ["InquadraCapture", "InquadraCore"]),
         .testTarget(name: "StitchTests", dependencies: ["InquadraStitch", "InquadraCore"]),
         .testTarget(name: "EditorTests", dependencies: ["InquadraEditor", "InquadraCore"]),
