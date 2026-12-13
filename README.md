@@ -24,6 +24,9 @@ Nessun account, nessun abbonamento, nessuna connessione di rete: tutto resta sul
   Lo stitcher gestisce intestazioni fisse o traslucide, barre di scorrimento in sovrimpressione, sidebar e toolbar
   che non scorrono, pagine quasi bianche, contenuti ripetitivi (phase correlation) ed evidenziazioni al passaggio
   del mouse, che non vengono scambiate per scorrimenti.
+  **Limitazione nota**: se la regione comprende sotto l'area che scorre un pannello fisso grande (per esempio il
+  terminale di un editor agganciato sotto l'anteprima), l'unione può ripetere parti dell'immagine. In questi casi
+  seleziona solo l'area che scorre, oppure usa la cattura fissa (OK).
 - **Cattura finestra** e **schermo intero**.
 - **Editor di annotazioni**: frecce, rettangoli, ellissi, linee, testo, evidenziatore, sfocatura/pixelatura,
   passi numerati, ritaglio, annulla/ripristina. Le annotazioni restano modificabili quando riapri la cattura.

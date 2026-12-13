@@ -65,10 +65,9 @@ flowchart TD
     class ROOT todo
     class C3 todo
     class A1,A2a,A2b,A2c,A3,A5,B1,B2,B3,B4,B6,C1 done
-    class C2 test
     class B5,B7 done
-    class D1 test
     class A4,D2 done
+    class D1,C2 done
 ```
 
 ## Stato
@@ -90,7 +89,7 @@ flowchart TD
 | B6 | Intervallo di cattura 150 ms, maxScrollFrames 90 | A4 | agente UI-2 | fatto |
 | B7 | Test di regressione dello stitcher portati da Windows | B5, B6 | direttore | fatto |
 | C1 | README sezione macOS: flusso OK/Scroll/STOP e scorciatoie | A3, A4 | direttore | fatto |
-| C2 | Build, installazione in /Applications e tuo test manuale | A3, A5, B7, C1 | direttore | da testare / tuo OK |
-| D1 | Stitcher: sulle catture reali (terminale, con e senza parte fissa) ripete il contenuto invece di appendere. Corretto: righe sparse non sono più prese per barre fisse, match più rigorosi su testo ripetitivo. 2° giro (cattura errata 4): area che scorre in alto con pannello fisso in basso | B7, C2 | direttore | da testare / tuo OK |
+| C2 | Build, installazione in /Applications e tuo test manuale | A3, A5, B7, C1 | direttore | fatto |
+| D1 | Stitcher: sulle catture reali (terminale, con e senza parte fissa) ripete il contenuto invece di appendere. Corretto: righe sparse non sono più prese per barre fisse, match più rigorosi su testo ripetitivo. 2° giro (cattura errata 4): area che scorre in alto con pannello fisso in basso, migliorato ma non perfetto: accettato come limitazione nota (README) | B7, C2 | direttore | fatto |
 | D2 | Cattura a scorrimento ⌃⇧4: Invio non fa STOP. Dopo STOP il pannello ora mostra subito "Unione in corso…" | A4, C2 | direttore | fatto |
 | C3 | Push su GitLab (origin) e cherry-pick su GitHub | D1, D2 | direttore | da fare |
