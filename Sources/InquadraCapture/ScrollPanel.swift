@@ -24,7 +24,7 @@ final class ScrollPanel: NSObject {
     /// Generous fixed size so all three buttons always fit (never clipped), like Windows (470×172).
     static let panelSize = NSSize(width: 470, height: 172)
 
-    init(avoiding rect: CGRect, on screen: NSScreen, scrolling: Bool = false) {
+    init(avoiding rect: CGRect, on screen: NSScreen) {
         state = ScrollPanelState()
         panel = NSPanel(contentRect: NSRect(origin: .zero, size: Self.panelSize),
                         styleMask: [.titled, .nonactivatingPanel, .hudWindow],
@@ -72,6 +72,7 @@ final class ScrollPanel: NSObject {
         stack.orientation = .horizontal; stack.alignment = .centerY; stack.spacing = 12
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 16)
         panel.contentView = stack
+        render()
         panel.setContentSize(NSSize(width: max(Self.panelSize.width, stack.fittingSize.width),
                                     height: max(Self.panelSize.height, stack.fittingSize.height)))
 
@@ -81,9 +82,6 @@ final class ScrollPanel: NSObject {
                 self.dot.alphaValue = self.dot.alphaValue > 0.5 ? 0.2 : 1
             }
         }
-
-        if scrolling { state.startScrolling() }
-        render()
 
         let f = PanelPlacement.frame(panelSize: panel.frame.size, region: rect, visible: screen.visibleFrame)
         panel.setFrameOrigin(f.origin)
